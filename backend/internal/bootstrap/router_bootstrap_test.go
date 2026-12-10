@@ -385,6 +385,57 @@ func TestCertProviderReloadsAfterRepeatedAtomicReplacement(t *testing.T) {
 	}
 }
 
+func TestCertProviderReloadsAfterKubernetesSecretUpdate(t *testing.T) {
+	tempDir := t.TempDir()
+	certFile := filepath.Join(tempDir, "tls.crt")
+	keyFile := filepath.Join(tempDir, "tls.key")
+
+	// Lay out the directory like a mounted Secret, where each key is a symlink into ..data
+	writeKubernetesSecretVersion(t, tempDir, 1)
+	require.NoError(t, os.Symlink(filepath.Join("..data", "tls.crt"), certFile))
+	require.NoError(t, os.Symlink(filepath.Join("..data", "tls.key"), keyFile))
+
+	provider, err := newCertProvider("", "", certFile, keyFile)
+	require.NoError(t, err)
+	require.True(t, certProviderHasSerial(provider, 1))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	watcher, err := startCertWatcher(ctx, provider)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		cancel()
+		closeCertWatcher(watcher)
+	})
+
+	for serial := int64(2); serial <= 3; serial++ {
+		writeKubernetesSecretVersion(t, tempDir, serial)
+		require.Eventually(t, func() bool {
+			return certProviderHasSerial(provider, serial)
+		}, 5*time.Second, 50*time.Millisecond)
+	}
+}
+
+// writeKubernetesSecretVersion mimics the kubelet's atomic writer, which never touches the symlinked key paths
+// It writes the new version into a timestamped directory, swaps ..data over to it with a rename, then removes the previous version
+func writeKubernetesSecretVersion(t *testing.T, dir string, serial int64) {
+	t.Helper()
+
+	dataLink := filepath.Join(dir, "..data")
+	previous, _ := os.Readlink(dataLink)
+
+	version := fmt.Sprintf("..2026_01_01_00_00_%02d", serial)
+	require.NoError(t, os.Mkdir(filepath.Join(dir, version), 0700))
+	writeTestTLSKeyPair(t, filepath.Join(dir, version, "tls.crt"), filepath.Join(dir, version, "tls.key"), serial)
+
+	tmpLink := filepath.Join(dir, "..data_tmp")
+	require.NoError(t, os.Symlink(version, tmpLink))
+	require.NoError(t, os.Rename(tmpLink, dataLink))
+
+	if previous != "" {
+		require.NoError(t, os.RemoveAll(filepath.Join(dir, previous)))
+	}
+}
+
 func replaceTestTLSKeyPair(t *testing.T, certFile, keyFile string, serial int64) {
 	t.Helper()
 

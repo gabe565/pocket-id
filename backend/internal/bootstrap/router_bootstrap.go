@@ -736,6 +736,7 @@ func (p *tlsCertProvider) isCertificateEvent(event fsnotify.Event) bool {
 		return false
 	}
 
+	// Kubernetes updates mounted Secrets by swapping the ..data symlink
 	eventPath := filepath.Clean(event.Name)
-	return eventPath == p.certFile || eventPath == p.keyFile
+	return eventPath == p.certFile || eventPath == p.keyFile || filepath.Base(eventPath) == "..data"
 }
